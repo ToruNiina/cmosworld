@@ -213,8 +213,8 @@ impl Cell {
             Cell::SPACE => Color32::from_rgb(128, 128, 128),
             Cell::VSS => Color32::BLACK,
             Cell::VDD => Color32::WHITE,
-            Cell::INSULATOR_LOW => Color32::from_rgb(200, 200, 200),
-            Cell::INSULATOR_HIGH => Color32::from_rgb(80, 80, 80),
+            Cell::INSULATOR_LOW => Color32::from_rgb(80, 80, 80),
+            Cell::INSULATOR_HIGH => Color32::from_rgb(200, 200, 200),
             // wire: 黄
             Cell::WIRE_TERM => Color32::from_rgb(VD, VD, 0),
             Cell::WIRE_LOW => Color32::from_rgb(D, D, 0),
