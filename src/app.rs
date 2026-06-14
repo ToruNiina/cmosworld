@@ -77,22 +77,32 @@ enum PendingLoad {
     Invalid,
 }
 
+/// StampLibrary を app の Stamp 一覧へ変換する。
+fn stamps_from_library(lib: crate::io::StampLibrary) -> Vec<Stamp> {
+    lib.stamps
+        .into_iter()
+        .map(|e| Stamp {
+            name: e.name,
+            cells: e
+                .cells
+                .into_iter()
+                .map(|[dx, dy, raw]| ([dx, dy], Cell(raw as u8)))
+                .collect(),
+        })
+        .collect()
+}
+
+/// 起動時にデフォルトで読み込む標準セルライブラリ (コンパイル時に埋め込み)。
+fn default_stamps() -> Vec<Stamp> {
+    crate::io::StampLibrary::from_json(include_str!("../stdcell.json"))
+        .map(stamps_from_library)
+        .unwrap_or_default()
+}
+
 /// ドロップ内容を world / ライブラリ / 不正 に分類する。
 fn classify_load(content: &str) -> PendingLoad {
     if let Ok(lib) = crate::io::StampLibrary::from_json(content) {
-        let stamps = lib
-            .stamps
-            .into_iter()
-            .map(|e| Stamp {
-                name: e.name,
-                cells: e
-                    .cells
-                    .into_iter()
-                    .map(|[dx, dy, raw]| ([dx, dy], Cell(raw as u8)))
-                    .collect(),
-            })
-            .collect();
-        PendingLoad::Stamps(stamps)
+        PendingLoad::Stamps(stamps_from_library(lib))
     } else if let Ok(data) = crate::io::SaveData::from_json(content) {
         let n = data.cells.len();
         let routes = data
@@ -221,7 +231,7 @@ impl CmosApp {
             save_name: "world.json".to_string(),
             status: String::new(),
             warp: [0, 0, 0],
-            stamps: Vec::new(),
+            stamps: default_stamps(),
             stamp_name: String::new(),
             pending_load: None,
             stamps_file: "stamps.json".to_string(),
@@ -1585,6 +1595,12 @@ mod tests {
             ([0, 2], Cell::WIRE_LOW),
         ];
         assert_eq!(sorted(rotated), sorted(expected));
+    }
+
+    #[test]
+    fn default_stamps_loads_stdcell() {
+        // 埋め込んだ stdcell.json が正しくパースされ、起動時のスタンプになる。
+        assert!(!default_stamps().is_empty(), "stdcell.json should load");
     }
 
     #[test]
