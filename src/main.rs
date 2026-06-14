@@ -5,7 +5,6 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-// ---- native ----
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     env_logger::init();
@@ -19,11 +18,16 @@ fn main() -> eframe::Result {
 }
 
 // ---- web ----
+// web version uses `start_web`.
 #[cfg(target_arch = "wasm32")]
-fn main() {
+fn main() {}
+
+/// `wasm-bindgen --target web` で生成した JS の `init()` を呼ぶと自動実行される。
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(start)]
+pub fn start_web() {
     use eframe::wasm_bindgen::JsCast as _;
 
-    // ログをブラウザのコンソールへ。
     eframe::WebLogger::init(log::LevelFilter::Debug).ok();
 
     let web_options = eframe::WebOptions::default();
