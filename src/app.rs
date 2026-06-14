@@ -789,6 +789,32 @@ impl CmosApp {
     }
 }
 
+/// `p` を固定点 `base` に対して軸並行 (水平 or 垂直) になるようスナップする。
+/// ドミナント軸 (差が大きい方) を残し、もう一方を base に合わせる。z は base に合わせ、
+/// 配線が同一平面に留まるようにする。
+fn snap_axis(base: [i32; 3], p: [i32; 3]) -> [i32; 3] {
+    if (p[0] - base[0]).abs() >= (p[1] - base[1]).abs() {
+        [p[0], base[1], base[2]] // 水平
+    } else {
+        [base[0], p[1], base[2]] // 垂直
+    }
+}
+
+/// 中間ノードを、両隣 `prev`/`next` への両セグメントが軸並行に保たれる位置へスナップ。
+/// 隣ノードは動かさないので端点がずれない。L 字なら 2 つの角候補のうちカーソルに近い方。
+fn snap_corner(prev: [i32; 3], next: [i32; 3], cursor: [i32; 3]) -> [i32; 3] {
+    if prev[0] == next[0] {
+        [prev[0], cursor[1], prev[2]] // 同じ列: 縦線上をスライド
+    } else if prev[1] == next[1] {
+        [cursor[0], prev[1], prev[2]] // 同じ行: 横線上をスライド
+    } else {
+        let c1 = [prev[0], next[1], prev[2]];
+        let c2 = [next[0], prev[1], prev[2]];
+        let d = |c: [i32; 3]| (c[0] - cursor[0]).abs() + (c[1] - cursor[1]).abs();
+        if d(c1) <= d(c2) { c1 } else { c2 }
+    }
+}
+
 /// スタンプを 90 度時計回りに回転する。左上原点 (非負オフセット) になるよう正規化。
 fn rotate_stamp_cw(cells: &[([i32; 2], Cell)]) -> Vec<([i32; 2], Cell)> {
     // (dx, dy) -> (-dy, dx) で 90 度回転し、min を 0 に揃える。
@@ -1303,11 +1329,21 @@ impl CmosApp {
                     }
                 }
                 // ドラッグ中はノード座標だけ更新 (オーバーレイが追従)。world への反映は離した時。
+                // 隣接セグメントが軸並行 (90°) に保たれるようスナップする。
                 if response.dragged_by(PointerButton::Primary)
                     && let Some((ri, ni)) = self.dragging_node
                     && let Some(p) = response.interact_pointer_pos()
                 {
-                    self.routes[ri].nodes[ni] = self.screen_to_cell(viewport, p);
+                    let cursor = self.screen_to_cell(viewport, p);
+                    let nodes = &self.routes[ri].nodes;
+                    let prev = (ni > 0).then(|| nodes[ni - 1]);
+                    let next = (ni + 1 < nodes.len()).then(|| nodes[ni + 1]);
+                    let snapped = match (prev, next) {
+                        (Some(a), Some(b)) => snap_corner(a, b, cursor),
+                        (Some(a), None) | (None, Some(a)) => snap_axis(a, cursor),
+                        (None, None) => cursor,
+                    };
+                    self.routes[ri].nodes[ni] = snapped;
                 }
                 // 離したら world に反映し、1 アクションとして undo に積む。
                 if response.drag_stopped_by(PointerButton::Primary)
@@ -1326,12 +1362,16 @@ impl CmosApp {
                     }
                 }
                 // クリックでノードを追加 (作成開始 or 追加)。ドラッグでは発火しない。
+                // 2 個目以降は直前ノードから軸並行 (90°) になるようスナップする。
                 if response.clicked()
                     && let Some(p) = response.interact_pointer_pos()
                 {
                     let cell = self.screen_to_cell(viewport, p);
                     match &mut self.route_draft {
-                        Some(nodes) => nodes.push(cell),
+                        Some(nodes) => {
+                            let last = *nodes.last().expect("draft has at least one node");
+                            nodes.push(snap_axis(last, cell));
+                        }
                         None => self.route_draft = Some(vec![cell]),
                     }
                 }
@@ -1472,8 +1512,9 @@ impl CmosApp {
             for seg in nodes.windows(2) {
                 painter.line_segment([center(seg[0]), center(seg[1])], Stroke::new(2.0, draft));
             }
+            // ラバーバンドは配置先 (軸並行スナップ後) を示す。
             if let (Some(&last), Some(hover)) = (nodes.last(), self.hover_cell) {
-                painter.line_segment([center(last), center(hover)], Stroke::new(1.0, draft));
+                painter.line_segment([center(last), center(snap_axis(last, hover))], Stroke::new(1.0, draft));
             }
             for &n in nodes {
                 painter.circle_filled(center(n), r, draft);
