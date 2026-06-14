@@ -904,26 +904,28 @@ impl CmosApp {
                         .text("steps/s")
                         .logarithmic(true),
                 );
-                ui.label(format!("Generation: {}", self.sim.generation()));
-                ui.label(format!("Cells: {}", self.sim.world().occupied_count()));
-                ui.label(format!("Chunks: {}", self.sim.world().chunk_count()));
+                ui.label(format!(
+                    "Cells: {}  Chunks: {}",
+                    self.sim.world().occupied_count(),
+                    self.sim.world().chunk_count()
+                ));
                 ui.separator();
 
                 ui.label("File");
                 ui.horizontal(|ui| {
-                    ui.label("name:");
-                    ui.text_edit_singleline(&mut self.save_name);
+                    ui.add(egui::TextEdit::singleline(&mut self.save_name).desired_width(110.0));
+                    if ui.button("Save").clicked() {
+                        self.save_world();
+                    }
                 });
-                if ui.button("Save").clicked() {
-                    self.save_world();
-                }
-                ui.small("Load: drag & drop a .json onto the window");
+                ui.small("Load: drag & drop a .json");
                 if !self.status.is_empty() {
                     ui.small(&self.status);
                 }
                 ui.separator();
 
                 ui.label("View");
+                ui.add(egui::Slider::new(&mut self.cell_px, 2.0..=48.0).text("px/cell"));
                 ui.horizontal(|ui| {
                     ui.label("Z:");
                     if ui.button("-").clicked() {
@@ -944,7 +946,9 @@ impl CmosApp {
                         ui.add(egui::DragValue::new(gz).prefix("z "));
                     }
                 });
-                ui.add(egui::Slider::new(&mut self.cell_px, 2.0..=48.0).text("px/cell"));
+                ui.separator();
+
+                ui.label("Move");
                 if ui.button("Recenter").clicked() {
                     self.view_center = [0.0, 0.0];
                 }
@@ -1120,38 +1124,45 @@ impl CmosApp {
                 }
                 ui.separator();
 
-                ui.label("GIF record");
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.gif_region[0]).prefix("x0 "));
-                    ui.add(egui::DragValue::new(&mut self.gif_region[1]).prefix("y0 "));
-                });
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.gif_region[2]).prefix("x1 "));
-                    ui.add(egui::DragValue::new(&mut self.gif_region[3]).prefix("y1 "));
-                });
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.gif_z).prefix("z "));
-                    if ui
-                        .add_enabled(self.selection.is_some(), egui::Button::new("Use selection"))
-                        .clicked()
-                        && let Some(sel) = self.selection
-                    {
-                        self.gif_region = [sel.min[0], sel.min[1], sel.max[0], sel.max[1]];
-                        self.gif_z = sel.z;
-                    }
-                });
-                ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut self.gif_frames).prefix("frames "));
-                    ui.add(egui::DragValue::new(&mut self.gif_scale).prefix("scale "));
-                });
-                ui.add(egui::DragValue::new(&mut self.gif_delay_ms).prefix("delay-ms "));
-                ui.horizontal(|ui| {
-                    ui.label("file:");
-                    ui.text_edit_singleline(&mut self.gif_file);
-                });
-                if ui.button("Record GIF").clicked() {
-                    self.record_gif();
-                }
+                egui::CollapsingHeader::new("GIF record")
+                    .default_open(false)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.gif_region[0]).prefix("x0 "));
+                            ui.add(egui::DragValue::new(&mut self.gif_region[1]).prefix("y0 "));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.gif_region[2]).prefix("x1 "));
+                            ui.add(egui::DragValue::new(&mut self.gif_region[3]).prefix("y1 "));
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.gif_z).prefix("z "));
+                            if ui
+                                .add_enabled(
+                                    self.selection.is_some(),
+                                    egui::Button::new("Use selection"),
+                                )
+                                .clicked()
+                                && let Some(sel) = self.selection
+                            {
+                                self.gif_region =
+                                    [sel.min[0], sel.min[1], sel.max[0], sel.max[1]];
+                                self.gif_z = sel.z;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::DragValue::new(&mut self.gif_frames).prefix("frames "));
+                            ui.add(egui::DragValue::new(&mut self.gif_scale).prefix("scale "));
+                        });
+                        ui.add(egui::DragValue::new(&mut self.gif_delay_ms).prefix("delay-ms "));
+                        ui.horizontal(|ui| {
+                            ui.label("file:");
+                            ui.text_edit_singleline(&mut self.gif_file);
+                        });
+                        if ui.button("Record GIF").clicked() {
+                            self.record_gif();
+                        }
+                    });
                 });
             });
     }
