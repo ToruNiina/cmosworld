@@ -62,6 +62,13 @@ impl Chunk {
     pub fn is_empty(&self) -> bool {
         self.nonempty == 0
     }
+
+    /// 全セルを Space に戻す。
+    #[inline]
+    fn clear(&mut self) {
+        self.cells.fill(Cell::SPACE);
+        self.nonempty = 0;
+    }
 }
 
 /// セル座標 → 所属チャンク座標。
@@ -180,22 +187,76 @@ impl World {
         }
     }
 
-    /// ダブルバッファの片側更新。`self` を読み取り専用で参照し、各セルに
-    /// `rule(self, pos)` を適用した結果を `out` に書き込む。`out` のチャンクは
-    /// `self` に合わせて再利用されるため、トポロジが安定していれば新規確保は起きない。
+    /// ダブルバッファの片側更新。`self` を読み取り専用で参照し、各セルに `rule` を適用
+    /// した結果を `out` に書き込む。`out` のチャンクは `self` に合わせて再利用されるため、
+    /// トポロジが安定していれば新規確保は起きない。
+    ///
+    /// 高速化: 処理中のチャンクごとに 3×3×3 の近傍チャンク参照を [`Block`] に束ねて
+    /// `rule` に渡す。26 近傍は必ずこのブロック内に収まるので、近傍アクセスが HashMap
+    /// 参照ではなく直接の配列インデックスになる。
     ///
     /// ルールはセルの生成・消滅をしない (非 Space は非 Space のまま) ので、確保済み
     /// チャンク内の全セルを上書きすれば `out` のトポロジは `self` と一致する。
-    pub fn recompute_into(&self, out: &mut World, rule: impl Fn(&World, Pos) -> Cell) {
+    pub fn recompute_into(&self, out: &mut World, rule: impl Fn(&Block, Pos) -> Cell) {
         out.mirror_chunks_from(self);
-        for &cp in self.chunks.keys() {
+        let keys: Vec<ChunkPos> = self.chunks.keys().copied().collect();
+        for cp in keys {
+            // 中心 cp を含む 3×3×3 のチャンク参照を集める。
+            let mut chunks: [Option<&Chunk>; 27] = [None; 27];
+            for d0 in -1..=1 {
+                for d1 in -1..=1 {
+                    for d2 in -1..=1 {
+                        let bidx = ((d0 + 1) * 9 + (d1 + 1) * 3 + (d2 + 1)) as usize;
+                        chunks[bidx] = self
+                            .chunks
+                            .get(&[cp[0] + d0, cp[1] + d1, cp[2] + d2])
+                            .map(|b| b.as_ref());
+                    }
+                }
+            }
+            let block = Block { base: cp, chunks };
+            // 中心チャンク (= ブロックの index 13)。非 Space セルだけを評価するために使う。
+            let src = block.chunks[13].expect("center chunk exists");
+
             let out_chunk = out
                 .chunks
                 .get_mut(&cp)
                 .expect("mirror_chunks_from ensured this chunk exists");
+            // 出力を一旦 Space にして、ソースの非 Space セルだけ計算・書き込みする。
+            // ルールは非 Space を Space にしない (トポロジ不変) ので、これで一致する。
+            out_chunk.clear();
             for idx in 0..CHUNK_LEN {
-                out_chunk.set(idx, rule(self, cell_pos(cp, idx)));
+                if src.cells[idx].is_space() {
+                    continue;
+                }
+                out_chunk.set(idx, rule(&block, cell_pos(cp, idx)));
             }
+        }
+    }
+}
+
+/// 3×3×3 のチャンク参照ブロック。中心チャンク内の全セルの 26 近傍を、HashMap 参照無しに
+/// 直接の配列インデックスで読むための器。シミュレータのルール評価で使う。
+pub struct Block<'a> {
+    base: ChunkPos,
+    chunks: [Option<&'a Chunk>; 27],
+}
+
+impl Block<'_> {
+    /// 指定座標のセル。ブロック外 (中心チャンクから ±1 チャンクを超える) なら Space。
+    #[inline]
+    pub fn get(&self, p: Pos) -> Cell {
+        let cp = chunk_pos(p);
+        let d0 = cp[0] - self.base[0];
+        let d1 = cp[1] - self.base[1];
+        let d2 = cp[2] - self.base[2];
+        if !(-1..=1).contains(&d0) || !(-1..=1).contains(&d1) || !(-1..=1).contains(&d2) {
+            return Cell::SPACE;
+        }
+        let bidx = ((d0 + 1) * 9 + (d1 + 1) * 3 + (d2 + 1)) as usize;
+        match self.chunks[bidx] {
+            Some(ch) => ch.get(local_index(p)),
+            None => Cell::SPACE,
         }
     }
 }

@@ -244,6 +244,92 @@ impl Cell {
             _ => Color32::from_rgb(0, 255, 0),
         }
     }
+
+    /// 表示用の ASCII 名 (GUI はフォントの都合で ASCII のみ使う)。
+    pub fn name(self) -> &'static str {
+        match self {
+            Cell::SPACE => "space",
+            Cell::VSS => "vss",
+            Cell::VDD => "vdd",
+            Cell::INSULATOR_LOW => "insulator_low",
+            Cell::INSULATOR_HIGH => "insulator_high",
+            Cell::WIRE_TERM => "wire_term",
+            Cell::WIRE_LOW => "wire_low",
+            Cell::WIRE_FRONT => "wire_front",
+            Cell::WIRE_HIGH => "wire_high",
+            Cell::NMOS_TERM => "nmos_term",
+            Cell::NMOS_LOW => "nmos_low",
+            Cell::NMOS_FRONT => "nmos_front",
+            Cell::NMOS_HIGH => "nmos_high",
+            Cell::NMOS_INV_TERM => "nmos_inv_term",
+            Cell::NMOS_INV_LOW => "nmos_inv_low",
+            Cell::NMOS_INV_FRONT => "nmos_inv_front",
+            Cell::NMOS_INV_HIGH => "nmos_inv_high",
+            Cell::PMOS_TERM => "pmos_term",
+            Cell::PMOS_LOW => "pmos_low",
+            Cell::PMOS_FRONT => "pmos_front",
+            Cell::PMOS_HIGH => "pmos_high",
+            Cell::PMOS_INV_TERM => "pmos_inv_term",
+            Cell::PMOS_INV_LOW => "pmos_inv_low",
+            Cell::PMOS_INV_FRONT => "pmos_inv_front",
+            Cell::PMOS_INV_HIGH => "pmos_inv_high",
+            _ => "unknown",
+        }
+    }
+
+    /// 左クリックでの状態巡回。
+    /// - Vdd <-> Vss
+    /// - insulator_low <-> insulator_high
+    /// - wire/mos: 電圧 Term -> Low -> High -> Front -> Term (材質・inv は保つ)
+    /// - Space はそのまま (新規配置は Paint ツールで行う)
+    pub fn cycled(self) -> Cell {
+        match self {
+            Cell::SPACE => Cell::SPACE,
+            Cell::VDD => Cell::VSS,
+            Cell::VSS => Cell::VDD,
+            Cell::INSULATOR_LOW => Cell::INSULATOR_HIGH,
+            Cell::INSULATOR_HIGH => Cell::INSULATOR_LOW,
+            _ => {
+                let next = match self.state() {
+                    Some(VState::Term) => VState::Low,
+                    Some(VState::Low) => VState::High,
+                    Some(VState::High) => VState::Front,
+                    Some(VState::Front) => VState::Term,
+                    _ => VState::Term,
+                };
+                self.with_state(next)
+            }
+        }
+    }
+
+    /// すべての名前付きセル (Space と各材質・状態・inv)。GUI の一覧表示用。
+    pub const ALL: [Cell; 25] = [
+        Cell::SPACE,
+        Cell::VSS,
+        Cell::VDD,
+        Cell::INSULATOR_LOW,
+        Cell::INSULATOR_HIGH,
+        Cell::WIRE_TERM,
+        Cell::WIRE_LOW,
+        Cell::WIRE_FRONT,
+        Cell::WIRE_HIGH,
+        Cell::NMOS_TERM,
+        Cell::NMOS_LOW,
+        Cell::NMOS_FRONT,
+        Cell::NMOS_HIGH,
+        Cell::NMOS_INV_TERM,
+        Cell::NMOS_INV_LOW,
+        Cell::NMOS_INV_FRONT,
+        Cell::NMOS_INV_HIGH,
+        Cell::PMOS_TERM,
+        Cell::PMOS_LOW,
+        Cell::PMOS_FRONT,
+        Cell::PMOS_HIGH,
+        Cell::PMOS_INV_TERM,
+        Cell::PMOS_INV_LOW,
+        Cell::PMOS_INV_FRONT,
+        Cell::PMOS_INV_HIGH,
+    ];
 }
 
 impl Default for Cell {
@@ -347,5 +433,38 @@ mod tests {
     #[test]
     fn default_is_space() {
         assert_eq!(Cell::default(), Cell::SPACE);
+    }
+
+    #[test]
+    fn cycled_voltage_loop_for_wire() {
+        // Term -> Low -> High -> Front -> Term。
+        assert_eq!(Cell::WIRE_TERM.cycled(), Cell::WIRE_LOW);
+        assert_eq!(Cell::WIRE_LOW.cycled(), Cell::WIRE_HIGH);
+        assert_eq!(Cell::WIRE_HIGH.cycled(), Cell::WIRE_FRONT);
+        assert_eq!(Cell::WIRE_FRONT.cycled(), Cell::WIRE_TERM);
+    }
+
+    #[test]
+    fn cycled_preserves_material_and_inv() {
+        assert_eq!(Cell::NMOS_INV_HIGH.cycled(), Cell::NMOS_INV_FRONT);
+        assert_eq!(Cell::PMOS_TERM.cycled(), Cell::PMOS_LOW);
+    }
+
+    #[test]
+    fn cycled_special_cells() {
+        assert_eq!(Cell::VDD.cycled(), Cell::VSS);
+        assert_eq!(Cell::VSS.cycled(), Cell::VDD);
+        assert_eq!(Cell::INSULATOR_LOW.cycled(), Cell::INSULATOR_HIGH);
+        assert_eq!(Cell::INSULATOR_HIGH.cycled(), Cell::INSULATOR_LOW);
+        assert_eq!(Cell::SPACE.cycled(), Cell::SPACE);
+    }
+
+    #[test]
+    fn all_cells_have_distinct_names() {
+        let mut names: Vec<&str> = Cell::ALL.iter().map(|c| c.name()).collect();
+        names.sort();
+        let count = names.len();
+        names.dedup();
+        assert_eq!(names.len(), count, "names must be unique");
     }
 }

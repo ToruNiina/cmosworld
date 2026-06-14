@@ -9,8 +9,9 @@
 //!   front へ、high は導通隣接が term を示すとき term へ。
 //! - 導通関係: wire↔任意、nmos↔nmos、pmos↔pmos は常に導通。nmos↔pmos はどちらかが
 //!   inv のときのみ。Vdd/Vss/insulator (Power) は万能な導通相手。
-//! - inv 判定 (毎ステップ現在状態から再計算): nmos は「pmos 隣接≥2 ∧ insulator_high 隣接」、
-//!   pmos は「nmos 隣接≥2 ∧ insulator_low 隣接」。
+//! - inv 判定 (毎ステップ現在状態から再計算): 中央 mos = 基板, 逆極性 mos = source/drain。
+//!   nmos セル(=n 基板の PMOS) は「pmos 隣接≥2 ∧ insulator_low 隣接」、
+//!   pmos セル(=p 基板の NMOS) は「nmos 隣接≥2 ∧ insulator_high 隣接」で反転。
 //! - 導通の onset/offset: mos の格納 inv ビットと再計算 inv が食い違うステップに、導通
 //!   状態が変わる隣接セルだけ high→front/low→term (onset) または high→term/low→front
 //!   (offset) にキックする。当の mos の voltage は不変。
@@ -19,7 +20,7 @@
 //! - Vdd (Power+Front) / Vss (Power+Term) は固定源で変化しない。
 
 use crate::cell::{Cell, Material, VState};
-use crate::world::{Pos, World};
+use crate::world::{Block, Pos, World};
 
 /// World を所有し、本物のダブルバッファで 1 ステップずつ進めるシミュレータ。
 ///
@@ -72,7 +73,7 @@ impl Simulator {
 
 // ---- 1 セルの更新 ----
 
-fn step_cell(world: &World, pos: Pos) -> Cell {
+fn step_cell(world: &Block, pos: Pos) -> Cell {
     let c = world.get(pos);
 
     // Space / Vdd / Vss は不変。
@@ -93,16 +94,13 @@ fn step_cell(world: &World, pos: Pos) -> Cell {
         }
     }
 
-    // 非遷移の活性セル: キックがあればそれを優先、無ければ通常伝播。
-    if let Some(state) = kick(world, pos, c) {
-        return c.with_state(state);
-    }
-    c.with_state(propagate(world, pos, c))
+    // 非遷移の活性セル: 1 回の近傍走査でキック判定と電圧伝播をまとめて行う。
+    c.with_state(voltage_next(world, pos, c))
 }
 
 // ---- insulator ----
 
-fn insulator_next(world: &World, pos: Pos, c: Cell) -> Cell {
+fn insulator_next(world: &Block, pos: Pos, c: Cell) -> Cell {
     // insulator は接続している wire の状態にしか影響を受けない。隣接 MOS の channel
     // 電圧でゲートが揺れるとスイッチが制御不能になるため、MOS・電源・Space は無視する。
     let mut has_high = false;
@@ -127,88 +125,78 @@ fn insulator_next(world: &World, pos: Pos, c: Cell) -> Cell {
 
 // ---- inv 判定 ----
 
-fn should_be_inv(world: &World, pos: Pos, c: Cell) -> bool {
+fn should_be_inv(world: &Block, pos: Pos, c: Cell) -> bool {
+    // 挟まれた中央 mos セルは基板 (substrate) を表す。逆極性 mos がその source/drain。
+    // - pmos セル = p 基板 に n+(nmos) を埋めた NMOS 構造 → ゲート high(正)で反転。
+    // - nmos セル = n 基板 に p+(pmos) を埋めた PMOS 構造 → ゲート low で反転。
     match c.material() {
         Some(Material::Nmos) => {
             count_material(world, pos, Material::Pmos) >= 2
-                && has_neighbor(world, pos, Cell::INSULATOR_HIGH)
+                && has_neighbor(world, pos, Cell::INSULATOR_LOW)
         }
         Some(Material::Pmos) => {
             count_material(world, pos, Material::Nmos) >= 2
-                && has_neighbor(world, pos, Cell::INSULATOR_LOW)
+                && has_neighbor(world, pos, Cell::INSULATOR_HIGH)
         }
         _ => false,
     }
 }
 
-// ---- 通常の電圧伝播 ----
+// ---- 電圧の次状態 (キック + 通常伝播を 1 回の近傍走査で) ----
 
-fn propagate(world: &World, pos: Pos, c: Cell) -> VState {
-    match c.state() {
-        Some(VState::Front) => VState::High, // front は次ステップで必ず high。
-        Some(VState::Term) => VState::Low,   // term は次ステップで必ず low。
-        Some(VState::High) => {
-            if neighbor_presents(world, pos, c, VState::Term) {
-                VState::Term
-            } else {
-                VState::High
-            }
-        }
-        Some(VState::Low) => {
-            if neighbor_presents(world, pos, c, VState::Front) {
-                VState::Front
-            } else {
-                VState::Low
-            }
-        }
-        _ => VState::None,
-    }
-}
-
-// ---- onset / offset キック ----
-
-/// 遷移中の逆極性 mos 隣接により、self が high→front/low→term (onset) または
-/// high→term/low→front (offset) にキックされる場合の次 voltage。該当しなければ None。
-fn kick(world: &World, pos: Pos, c: Cell) -> Option<VState> {
-    let s = c.state()?;
-    // キックが効くのは high / low のセルのみ。
-    if s != VState::High && s != VState::Low {
-        return None;
-    }
+/// 非遷移の活性セル (wire / 非遷移 mos) の次電圧。
+/// - front は必ず high、term は必ず low (近傍走査不要)。
+/// - high/low は近傍を 1 度だけ走査し、(a) 遷移中の逆極性 mos によるキックと、
+///   (b) 導通隣接が示す term/front を同時に集めて決める。キックが伝播より優先。
+fn voltage_next(world: &Block, pos: Pos, c: Cell) -> VState {
+    let s = match c.state() {
+        Some(VState::Front) => return VState::High,
+        Some(VState::Term) => return VState::Low,
+        Some(s @ (VState::High | VState::Low)) => s,
+        _ => return VState::None,
+    };
 
     let mut onset = false;
     let mut offset = false;
+    let mut has_term = false; // 導通隣接が term を示す。
+    let mut has_front = false; // 導通隣接が front を示す。
     for_neighbors(pos, |np| {
         let m = world.get(np);
-        if !m.is_mos() {
+        if m.is_space() {
             return;
         }
-        let m_should = should_be_inv(world, np, m);
-        if m.is_inv() == m_should {
-            return; // この mos は遷移していない。
+        let conducts_m = conducts(c, m);
+        if conducts_m {
+            match m.state() {
+                Some(VState::Term) => has_term = true,
+                Some(VState::Front) => has_front = true,
+                _ => {}
+            }
         }
-        let m_after = m.with_inv(m_should);
-        let before = conducts(c, m);
-        let after = conducts(c, m_after);
-        match (before, after) {
-            (false, true) => onset = true,  // 新たに導通。
-            (true, false) => offset = true, // 導通が切れる。
-            _ => {}                         // 変化なし。
+        // キック: 遷移中の mos 隣接で導通状態が変わるもの。
+        if m.is_mos() {
+            let m_should = should_be_inv(world, np, m);
+            if m.is_inv() != m_should {
+                let after = conducts(c, m.with_inv(m_should));
+                match (conducts_m, after) {
+                    (false, true) => onset = true,
+                    (true, false) => offset = true,
+                    _ => {}
+                }
+            }
         }
     });
 
     if onset {
-        Some(match s {
-            VState::High => VState::Front,
-            _ => VState::Term, // Low
-        })
-    } else if offset {
-        Some(match s {
-            VState::High => VState::Term,
-            _ => VState::Front, // Low
-        })
-    } else {
-        None
+        return if s == VState::High { VState::Front } else { VState::Term };
+    }
+    if offset {
+        return if s == VState::High { VState::Term } else { VState::Front };
+    }
+    match s {
+        VState::High if has_term => VState::Term,
+        VState::Low if has_front => VState::Front,
+        _ => s,
     }
 }
 
@@ -252,7 +240,7 @@ fn for_neighbors(pos: Pos, mut f: impl FnMut(Pos)) {
     }
 }
 
-fn count_material(world: &World, pos: Pos, mat: Material) -> u32 {
+fn count_material(world: &Block, pos: Pos, mat: Material) -> u32 {
     let mut n = 0;
     for_neighbors(pos, |np| {
         if world.get(np).material() == Some(mat) {
@@ -262,7 +250,7 @@ fn count_material(world: &World, pos: Pos, mat: Material) -> u32 {
     n
 }
 
-fn has_neighbor(world: &World, pos: Pos, target: Cell) -> bool {
+fn has_neighbor(world: &Block, pos: Pos, target: Cell) -> bool {
     let mut found = false;
     for_neighbors(pos, |np| {
         if world.get(np) == target {
@@ -272,21 +260,48 @@ fn has_neighbor(world: &World, pos: Pos, target: Cell) -> bool {
     found
 }
 
-/// 導通する隣接のいずれかが指定 voltage を示しているか。
-fn neighbor_presents(world: &World, pos: Pos, c: Cell, st: VState) -> bool {
-    let mut found = false;
-    for_neighbors(pos, |np| {
-        let n = world.get(np);
-        if !n.is_space() && conducts(c, n) && n.state() == Some(st) {
-            found = true;
-        }
-    });
-    found
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ベンチ: `cargo test --release bench_step -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn bench_step() {
+        let mut w = World::new();
+        let n = 200;
+        for y in 0..n {
+            for x in 0..n {
+                w.set([x, y, 0], Cell::WIRE_LOW);
+            }
+        }
+        // mos/insulator のクラスタも散らして kick/should_be_inv 経路を踏ませる。
+        for y in (5..n - 5).step_by(25) {
+            for x in (5..n - 5).step_by(25) {
+                w.set([x, y, 0], Cell::NMOS_LOW);
+                w.set([x + 1, y, 0], Cell::PMOS_LOW);
+                w.set([x, y + 1, 0], Cell::NMOS_LOW);
+                w.set([x, y - 1, 0], Cell::INSULATOR_HIGH);
+            }
+        }
+        for y in (0..n).step_by(20) {
+            w.set([0, y, 0], Cell::VDD);
+        }
+        let mut sim = Simulator::new(w);
+        let cells = sim.world().occupied_count();
+        let steps = 60;
+        let t = std::time::Instant::now();
+        for _ in 0..steps {
+            sim.step();
+        }
+        let el = t.elapsed();
+        eprintln!(
+            "BENCH {cells} cells x {steps} steps in {:.3}s = {:.1} Mcell-steps/s ({:.2} ms/step)",
+            el.as_secs_f64(),
+            cells as f64 * steps as f64 / el.as_secs_f64() / 1e6,
+            el.as_secs_f64() * 1000.0 / steps as f64,
+        );
+    }
 
     fn world_of(cells: &[(Pos, Cell)]) -> World {
         let mut w = World::new();
@@ -405,18 +420,18 @@ mod tests {
 
     // ---- onset キック (CLAUDE.md の遷移例) ----
 
-    /// NMOS に挟まれた PMOS が insulator_low で反転する設定を作る。
-    /// A=(0,0,0), B=(1,0,0)=pmos, C=(2,0,0), insulator_low=(1,1,0)。
-    /// B は nmos 隣接 2 (A,C) かつ insulator_low 隣接で should_be_inv=true。
+    /// NMOS に挟まれた PMOS (= p 基板の NMOS 構造) が insulator_high で反転する設定。
+    /// A=(0,0,0), B=(1,0,0)=pmos, C=(2,0,0), insulator_high=(1,1,0)。
+    /// B は nmos 隣接 2 (A,C) かつ insulator_high 隣接で should_be_inv=true。
     ///
     /// insulator は wire にしか反応しないので、隣接する channel(MOS) には左右されず
-    /// 入力なし扱いで low を保つ (gate を別系統で駆動する必要がない)。
+    /// 入力なし扱いで high を保つ (gate を別系統で駆動する必要がない)。
     fn pmos_between_nmos(a: Cell, b: Cell, c: Cell) -> World {
         world_of(&[
             ([0, 0, 0], a),
             ([1, 0, 0], b),
             ([2, 0, 0], c),
-            ([1, 1, 0], Cell::INSULATOR_LOW),
+            ([1, 1, 0], Cell::INSULATOR_HIGH),
         ])
     }
 
@@ -434,7 +449,7 @@ mod tests {
         assert_eq!(w.get([0, 0, 0]), Cell::NMOS_FRONT, "step1 A");
         assert_eq!(w.get([1, 0, 0]), Cell::PMOS_INV_HIGH, "step1 B");
         assert_eq!(w.get([2, 0, 0]), Cell::NMOS_TERM, "step1 C");
-        assert_eq!(w.get([1, 1, 0]), Cell::INSULATOR_LOW, "step1 insulator stays low");
+        assert_eq!(w.get([1, 1, 0]), Cell::INSULATOR_HIGH, "step1 insulator stays high");
 
         s.step();
         let w = s.world();
@@ -497,11 +512,11 @@ mod tests {
 
     #[test]
     fn should_be_inv_requires_two_opposite_mos_and_insulator() {
-        // pmos 1 つの nmos 隣接だけでは反転しない。
+        // pmos は insulator_high で反転するが、nmos 隣接 1 個だけでは反転しない。
         let n = stepped(&[
             ([0, 0, 0], Cell::NMOS_HIGH),
             ([1, 0, 0], Cell::PMOS_HIGH),
-            ([1, 1, 0], Cell::INSULATOR_LOW),
+            ([1, 1, 0], Cell::INSULATOR_HIGH),
         ]);
         // B(pmos) の nmos 隣接は A のみ (1 個) なので反転しない。
         assert_eq!(n.get([1, 0, 0]), Cell::PMOS_HIGH);
